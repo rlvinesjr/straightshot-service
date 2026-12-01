@@ -1,0 +1,48 @@
+# The door estimator (estimate.straightshotoverhead.com) as a system service. Lives in /etc/systemd/system/.
+#
+# Its own account (ssest), which owns nothing but its data and the page cache: the code is read-only to it, and the other
+# apps, the backups and the keys do not exist as far as it is concerned. Deploys still run as the administrator; the two
+# folders it writes are handed back to it at each start, so a build made as root does not shut it out.
+#
+# First time:  useradd --system --no-create-home --shell /usr/sbin/nologin ssest
+#              chown root:ssest /opt/door-estimator/.env && chmod 640 /opt/door-estimator/.env
+[Unit]
+Description=StraightShot Door Estimator (Next.js)
+After=network.target
+
+[Service]
+Type=simple
+User=ssest
+Group=ssest
+WorkingDirectory=/opt/door-estimator
+EnvironmentFile=/opt/door-estimator/.env
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+ExecStartPre=+/usr/bin/install -d -o ssest -g ssest -m 750 /opt/door-estimator/.next/cache
+ExecStartPre=+/usr/bin/chown -R ssest:ssest /opt/door-estimator/data /opt/door-estimator/.next/cache
+# (only the web server on this machine talks to it; PORT is in .env)
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1
+Restart=always
+RestartSec=5
+
+# limits
+MemoryMax=1500M
+CPUQuota=100%
+TasksMax=200
+
+# walls
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/opt/door-estimator/data /opt/door-estimator/.next/cache
+InaccessiblePaths=-/opt/fieldapp -/opt/fieldapp-backups -/opt/door-estimator-backups -/opt/straightshot-pro -/opt/straightshot-backup -/var/lib/straightshot-pro -/var/backups -/var/www -/etc/letsencrypt -/etc/straightshot-backup.json -/etc/straightshot-field.env -/etc/straightshot-pro.env -/root
+
+[Install]
+WantedBy=multi-user.target
