@@ -126,6 +126,30 @@ export type CrewFeed = {
   techBusy?: (BusyInterval & { tech: number })[]
   unassigned?: BusyInterval[]
   closed?: string[]
+  /** How many windows a day show as taken on the website even when free (owner, Dec 17 2026: Admin → Settings). 0 = off. */
+  lookBusy?: number
+}
+
+// "Look busy" (owner, Dec 17 2026): the website calendar shows some free windows as taken, so a new customer sees a
+// working company. Only the website's view changes; the field app's own schedule is untouched. The windows hidden on a
+// day are always the same ones for that day (a steady order from the date), real bookings count first, and at least
+// one window is always left open.
+function steadyRank(date: string, id: string): number {
+  let h = 2166136261
+  for (const c of date + "|" + id) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) }
+  return h >>> 0
+}
+/** The window ids to show as taken on this day, beyond the ones already unavailable. */
+export function lookBusyHidden(date: string, windows: { id: string; available: boolean }[], count: number): Set<string> {
+  const hidden = new Set<string>()
+  const open = windows.filter(w => w.available)
+  let need = Math.min(Math.max(0, count) - (windows.length - open.length), open.length - 1)
+  if (need <= 0) return hidden
+  for (const w of [...open].sort((a, b) => steadyRank(date, a.id) - steadyRank(date, b.id))) {
+    if (need-- <= 0) break
+    hidden.add(w.id)
+  }
+  return hidden
 }
 
 /** Is this window bookable? `pending` = website requests in this window not yet turned into jobs. */
@@ -170,8 +194,10 @@ async function fetchBusyIntervals(): Promise<CrewFeed | null> {
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = (await res.json()) as Partial<CrewFeed>
+    const look = Number((data as { look_busy?: unknown }).look_busy)
     const busy: CrewFeed = {
       busy: Array.isArray(data.busy) ? data.busy : [],
+      ...(Number.isInteger(look) && look > 0 ? { lookBusy: Math.min(look, SCHEDULING.arrivalWindows.length - 1) } : {}),
       ...(Array.isArray(data.crew) ? { crew: data.crew, techBusy: data.techBusy || [], unassigned: data.unassigned || [], closed: data.closed || [] } : {}),
       ...(Array.isArray(data.closed) ? { closed: data.closed } : {}),
     }
@@ -209,6 +235,7 @@ class FieldAppProvider extends LocalMockProvider {
         if (crewMode(busy)) w.available = windowOpen(busy, day.date, startHour, pending.get(`${day.date}|${w.id}`) ?? 0, minutes)
         else if (w.available && !windowOpen(busy, day.date, startHour, 0, minutes)) w.available = false
       }
+      if (busy?.lookBusy) for (const id of lookBusyHidden(day.date, day.windows, busy.lookBusy)) day.windows.find(w => w.id === id)!.available = false
     }
     return days
   }
@@ -217,6 +244,11 @@ class FieldAppProvider extends LocalMockProvider {
     const startHour = SCHEDULING.arrivalWindows.find(x => x.id === windowId)?.startHour
     if (startHour === undefined) return false
     const busy = await fetchBusyIntervals()
+    // a window shown as taken can't be booked by going around the calendar (the same day's view decides)
+    if (busy?.lookBusy) {
+      const day = (await this.getAvailability()).find(d => d.date === date)
+      return !!day?.windows.find(w => w.id === windowId)?.available
+    }
     const minutes = windowMinutes(windowId)
     if (crewMode(busy)) {
       if (!isSelectableDate(date)) return false

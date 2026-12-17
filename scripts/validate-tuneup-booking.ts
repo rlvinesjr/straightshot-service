@@ -12,7 +12,7 @@ import {
   dateKey,
 } from "../lib/tuneup/booking"
 import { BUSINESS, SCHEDULING, savings } from "../lib/tuneup/booking-config"
-import { windowOverlapsBusy, windowOpen, overlapCount, WINDOW_MINUTES } from "../lib/tuneup/booking-provider"
+import { windowOverlapsBusy, windowOpen, overlapCount, WINDOW_MINUTES, lookBusyHidden } from "../lib/tuneup/booking-provider"
 import { windowLabel, windowsOverlap } from "../lib/tuneup/booking"
 
 let passed = 0
@@ -335,6 +335,24 @@ test("crew feed: one tech = one-crew rule; two techs keep a window open until bo
   assert.ok(windowOpen({ busy: [] }, "2026-08-06", 8), "old feed shape still works")
   assert.ok(!windowOpen({ busy: [{ date: "2026-08-06", startMin: 480, endMin: 660 }] }, "2026-08-06", 8))
   assert.ok(windowOpen(null, "2026-08-06", 8), "feed down: fail open")
+  // look busy (owner, Dec 17 2026): free windows shown as taken on the website only, steady per day, real bookings first
+  const six = SCHEDULING.arrivalWindows.map(w => ({ id: w.id, available: true }))
+  const a = lookBusyHidden("2026-12-18", six, 2), again = lookBusyHidden("2026-12-18", six, 2)
+  assert.equal(a.size, 2, "a little busy: two of six")
+  assert.deepEqual([...a], [...again], "the same day always hides the same windows")
+  assert.equal(lookBusyHidden("2026-12-18", six, 3).size, 3, "busy: three of six")
+  const days = ["2026-12-18", "2026-12-19", "2026-12-21", "2026-12-22", "2026-12-23"].map(d => [...lookBusyHidden(d, six, 2)].sort().join())
+  assert.ok(new Set(days).size > 1, "different days hide different windows")
+  const realOne = six.map((w, i) => ({ ...w, available: i !== 0 }))
+  assert.equal(lookBusyHidden("2026-12-18", realOne, 2).size, 1, "a real booking counts toward the busy look")
+  assert.ok(!lookBusyHidden("2026-12-18", realOne, 2).has(six[0].id))
+  const realTwo = six.map((w, i) => ({ ...w, available: i > 1 }))
+  assert.equal(lookBusyHidden("2026-12-18", realTwo, 2).size, 0, "already busy enough: nothing extra hidden")
+  const lastOne = six.map((w, i) => ({ ...w, available: i === 5 }))
+  assert.equal(lookBusyHidden("2026-12-18", lastOne, 3).size, 0, "the last open window is never hidden")
+  const twoLeft = six.map((w, i) => ({ ...w, available: i >= 4 }))
+  assert.equal(lookBusyHidden("2026-12-18", twoLeft, 5).size, 1, "always at least one window left open")
+  assert.equal(lookBusyHidden("2026-12-18", six, 0).size, 0, "off: nothing hidden")
 })
 
 // ---- two-hour arrival windows (owner, Nov 8 2026) ---------------------------
